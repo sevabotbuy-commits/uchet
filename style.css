@@ -731,3 +731,7 @@ body:has(.sheet:not([hidden])) .toast { bottom: auto; top: calc(12px + env(safe-
 .photo-preview.has-photo img { display: block; width: 100%; height: auto; max-height: none; object-fit: contain; }
 .item-photo:not(.no-photo) { min-height: 0; display: block; }
 .item-photo img { width: 100%; height: auto; max-height: none; object-fit: contain; }
+
+/* Изображение не участвует в расчёте высоты grid-ячейки: портрет целиком внутри 4:5. */
+.thumb { position: relative; }
+.thumb img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: contain; object-position: center; }
