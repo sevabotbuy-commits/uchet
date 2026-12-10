@@ -1582,6 +1582,7 @@ function openItem(id, opts) {
   }
   if (item.status === STATUS.inStock || item.status === STATUS.reserved) actions.push(btn('Продано', openSell, 'primary'));
   if (item.status === STATUS.inStock) actions.push(el('button', { type: 'button', onclick: () => changeStatus(STATUS.reserved) }, 'В бронь'));
+  if (item.status === STATUS.inStock || item.status === STATUS.reserved) actions.push(btn('В пути', () => changeStatus(STATUS.inTransit)));
   if (item.status === STATUS.reserved) actions.push(el('button', { type: 'button', onclick: () => changeStatus(STATUS.inStock) }, 'Снять бронь'));
   if (item.status === STATUS.sold) actions.push(el('button', { type: 'button', onclick: () => changeStatus(STATUS.inStock) }, 'Вернуть в наличие'));
   if (isStale(item) && isNum(item.planPrice) && item.planPrice >= 1000) {
@@ -2062,7 +2063,7 @@ async function compressImage(file) {
       i.onerror = () => reject(new Error('Не удалось открыть фото. Попробуйте другой файл.'));
       i.src = url;
     });
-    const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(img.naturalWidth * scale);
     canvas.height = Math.round(img.naturalHeight * scale);
@@ -2070,7 +2071,13 @@ async function compressImage(file) {
     ctx.fillStyle = '#fff'; // прозрачный PNG → белый фон, а не чёрный
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+    // Меньше передаваемых данных: сохраняем весь кадр и ограничиваем вес сложных снимков.
+    let quality = 0.78;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    while (dataUrl.length > 280000 && quality > 0.5) {
+      quality = Math.max(0.5, quality - 0.1);
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+    }
     return { mime: 'image/jpeg', base64: dataUrl.split(',')[1], dataUrl };
   } finally { URL.revokeObjectURL(url); }
 }

@@ -725,3 +725,9 @@ body:has(.sheet:not([hidden])) .toast { bottom: auto; top: calc(12px + env(safe-
 .tabs button, .chips button, .quick-price, .icon-btn, .money-capital, .money-actions button, .select-actions button, .toast-action, .notice-actions .primary { min-height: 44px; }
 .money-capital { border-radius: var(--radius); }
 .money-free, .kpi-value, .tile-value { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+
+/* Полный кадр: размер блока следует пропорциям фото, без фиксированной высоты и обрезки. */
+.photo-preview.has-photo { height: auto; min-height: 0; display: block; transition: none; }
+.photo-preview.has-photo img { display: block; width: 100%; height: auto; max-height: none; object-fit: contain; }
+.item-photo:not(.no-photo) { min-height: 0; display: block; }
+.item-photo img { width: 100%; height: auto; max-height: none; object-fit: contain; }
