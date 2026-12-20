@@ -903,7 +903,7 @@ async function applyBulk(field, value) {
   const before = targets.map((i) => ({ ...i }));
   targets.forEach((i) => {
     i[field] = value;
-    if (field === 'status') Object.assign(i, { salePrice: null, saleDate: '', soldBy: '' });
+    if (field === 'status') Object.assign(i, { salePrice: null, salePriceFx: null, saleDate: '', soldBy: '' });
   });
   const skipped = ids.length - targets.length;
   state.pending++;
@@ -1548,6 +1548,10 @@ function openItem(id, opts) {
   }
 
   const rows = [];
+  [['buyPrice', 'Закупка'], ['planPrice', 'План'], ['salePrice', 'Продажа']].forEach(([key, label]) => {
+    const fx = item[key + 'Fx'];
+    if (fx && fx.rub === item[key]) rows.push(el('dt', {}, label + ' в валюте'), el('dd', {}, currencyText(fx) + ' · ЦБ ' + fx.date));
+  });
   ITEM_FIELDS.forEach(([key, label, fmt]) => {
     const v = item[key];
     if (v === '' || v === null || v === undefined) return;
@@ -1670,7 +1674,7 @@ async function optimistic(stale, patch, call, okMessage, undoTo) {
     fn: async () => {
       if (!(await saved)) return; // сохранение не прошло — откатилось само
       const live = state.items.find((i) => i.id === item.id) || item;
-      optimistic(live, { status: undoTo, salePrice: null, saleDate: '', soldBy: '' },
+      optimistic(live, { status: undoTo, salePrice: null, salePriceFx: null, saleDate: '', soldBy: '' },
         (v) => api('setStatus', { id: live.id, status: undoTo, version: v }), `Отменено — снова «${undoTo}»`);
     },
   } : undefined);
@@ -1730,14 +1734,14 @@ async function discount10() {
   const next = discounted(item.planPrice);
   const margin = isNum(item.buyPrice) ? ` Наценка станет ${signedRub(next - item.buyPrice)}.` : '';
   if (!(await ask(`Снизить плановую цену с ${rub(item.planPrice)} до ${rub(next)}?${margin}`))) return;
-  optimistic(item, { planPrice: next }, (v) => api('update', { id: item.id, version: v, planPrice: next }), `Новая цена: ${rub(next)}`);
+  optimistic(item, { planPrice: next, planPriceFx: null }, (v) => api('update', { id: item.id, version: v, planPrice: next }), `Новая цена: ${rub(next)}`);
 }
 
 async function changeStatus(status) {
   const item = state.current;
   if (item.status === STATUS.sold && !(await ask('Вернуть вещь в наличие? Цена и дата продажи сотрутся.'))) return;
   const msg = item.status === STATUS.inTransit && status === STATUS.inStock ? 'Получена — теперь в наличии ✓' : `Статус: ${status}`;
-  optimistic(item, { status, salePrice: null, saleDate: '', soldBy: '' },
+  optimistic(item, { status, salePrice: null, salePriceFx: null, saleDate: '', soldBy: '' },
     (v) => api('setStatus', { id: item.id, status, version: v }), msg, item.status);
 }
 
@@ -1825,9 +1829,93 @@ function bindSheetDrag() {
   });
 }
 
+const CURRENCIES = { RUB: 'Рубли', CNY: 'Юани', KRW: 'Воны', USD: 'Доллары' };
+const moneyInputs = new WeakMap();
+let exchangeQuote, exchangeRequest, exchangeLoadedAt = 0;
+
+function loadExchangeQuote() {
+  if (exchangeQuote && Date.now() - exchangeLoadedAt < 5 * 60 * 1000) return Promise.resolve(exchangeQuote);
+  if (!exchangeRequest) {
+    exchangeRequest = api('exchangeRates').then((quote) => {
+      exchangeLoadedAt = Date.now();
+      return exchangeQuote = quote;
+    }).finally(() => { exchangeRequest = null; });
+  }
+  return exchangeRequest;
+}
+
+function readCurrency(input, raw = input.value) {
+  const { select, original } = moneyInputs.get(input);
+  const currency = select.value;
+  if (raw === '') return { rub: '' };
+  if (currency === 'RUB') return { rub: Math.round(Number(raw)) };
+  if (original?.currency === currency && original.amount === Number(raw)) return { ...original, unchanged: true };
+  const rate = exchangeQuote?.rates[currency];
+  if (!rate) return null;
+  return { currency, amount: Number(raw), rate, date: exchangeQuote.date, rub: Math.round(Number(raw) * rate) };
+}
+
+function currencyText(fx) {
+  return fx.amount.toLocaleString('ru-RU', { maximumFractionDigits: 8 }) + ' ' + fx.currency;
+}
+
+function bindCurrency(input, onChange) {
+  const label = input.closest('label');
+  const labelText = label.firstChild.textContent.replace(', ₽', '');
+  label.firstChild.textContent = labelText;
+  const wrapper = el('div', { class: 'currency-field' });
+  if (label.classList.contains('buy-only')) {
+    wrapper.classList.add('buy-only');
+    label.classList.remove('buy-only');
+  }
+  const select = el('select', { 'aria-label': 'Валюта — ' + labelText },
+    ...Object.entries(CURRENCIES).map(([code, name]) => el('option', { value: code }, name)));
+  const hint = el('small', { class: 'hint currency-hint', 'aria-live': 'polite' });
+  label.before(wrapper);
+  wrapper.append(label, select, hint);
+  const refresh = () => {
+    const value = readCurrency(input);
+    hint.textContent = value?.currency ? rub(value.rub) + ' · ЦБ ' + value.date : '';
+    onChange?.();
+  };
+  const refreshQuote = async () => {
+    refresh();
+    if (select.value === 'RUB' || readCurrency(input)?.unchanged) return;
+    if (!exchangeQuote) hint.textContent = 'Загружаю курс ЦБ…';
+    try { await loadExchangeQuote(); refresh(); }
+    catch (error) { if (select.value !== 'RUB') hint.textContent = error.message; }
+  };
+  moneyInputs.set(input, { select, original: null, refresh, refreshQuote });
+  select.addEventListener('change', refreshQuote);
+  input.addEventListener('input', refresh);
+}
+
+function setCurrency(input, foreign = null) {
+  const entry = moneyInputs.get(input);
+  entry.original = foreign;
+  entry.select.value = foreign?.currency || 'RUB';
+  if (foreign) input.value = foreign.amount;
+  entry.refresh();
+}
+
+function applyCurrency(payload, input, raw = input.value, omitUnchanged = false) {
+  const value = readCurrency(input, raw);
+  if (!value) { moneyInputs.get(input).refreshQuote(); throw new Error('Дождитесь курса ЦБ или выберите рубли.'); }
+  if (omitUnchanged && value.unchanged) { delete payload[input.name]; return; }
+  payload[input.name] = value.rub;
+  if (value.currency) payload[input.name + 'Fx'] = value;
+}
+
+function refreshChangedQuote(error, form) {
+  if (error.code !== 'rateChanged') return;
+  exchangeQuote = null;
+  Array.from(form.elements).forEach((input) => moneyInputs.get(input)?.refreshQuote());
+}
+
 function openSell() {
   const f = $('#sell-form');
   f.reset();
+  setCurrency(f.salePrice);
   f.salePrice.value = isNum(state.current.planPrice) ? state.current.planPrice : '';
   f.saleDate.value = todayIso();
   const payee = payeeOf(state.current);
@@ -1839,7 +1927,7 @@ function openSell() {
   quick.replaceChildren(...(isNum(plan) && plan > 0 ? [['по плану', plan], ['−5%', Math.round(plan * 0.95 / 100) * 100], ['−10%', Math.round(plan * 0.9 / 100) * 100]] : [])
     .map(([label, value]) => el('button', {
       type: 'button', class: 'quick-price',
-      onclick: () => { f.salePrice.value = value; updateSellProfit(); haptic('tap'); },
+      onclick: () => { setCurrency(f.salePrice); f.salePrice.value = value; updateSellProfit(); haptic('tap'); },
     }, el('b', {}, label), ' ', nf.format(value))));
   $('#sell-title').textContent = state.current.title;
   $('#sell-error').textContent = '';
@@ -1848,7 +1936,7 @@ function openSell() {
 }
 
 function updateSellProfit() {
-  const raw = $('#sell-form').salePrice.value;
+  const raw = readCurrency($('#sell-form').salePrice)?.rub ?? '';
   const item = state.current;
   const buy = item && item.buyPrice;
   const hint = $('#sell-profit');
@@ -1881,10 +1969,22 @@ async function submitSell(e) {
     id: item.id, salePrice: Number(f.salePrice.value), saleDate: f.saleDate.value || todayIso(),
     soldBy: payeeOf(item) || f.soldBy.value, version: item.changedAt,
   };
+  try { applyCurrency(payload, f.salePrice); }
+  catch (error) { $('#sell-error').textContent = error.message; return; }
   closeSheet();
   optimistic(item, {
-    status: STATUS.sold, salePrice: payload.salePrice, saleDate: isoToRu(payload.saleDate), soldBy: payload.soldBy,
-  }, (v) => api('sell', { ...payload, version: v }), 'Продано ✓', item.status);
+    status: STATUS.sold, salePriceFx: payload.salePriceFx || null, salePrice: payload.salePrice, saleDate: isoToRu(payload.saleDate), soldBy: payload.soldBy,
+  }, async (v) => {
+    try { return await api('sell', { ...payload, version: v }); }
+    catch (error) {
+      refreshChangedQuote(error, f);
+      if (error.code === 'rateChanged' && state.current?.id === item.id && state.view === 'item') {
+        $('#sell-error').textContent = error.message;
+        $('#sell-sheet').hidden = false;
+      }
+      throw error;
+    }
+  }, 'Продано ✓', item.status);
 }
 
 // ---------------------------------------------------------------- форма (добавить / изменить)
@@ -2017,6 +2117,9 @@ function openForm(mode, source) {
     f.status.value = state.tab === STATUS.inTransit || state.tab === STATUS.idea ? state.tab : STATUS.inStock;
     if (f.status.value === STATUS.idea) setField(f, 'buyer', ''); // присмотренную ещё не купили — платить некому
   }
+  ['buyPrice', 'planPrice', 'salePrice'].forEach((key) => {
+    setCurrency(f.elements[key], mode === 'edit' ? state.current[key + 'Fx'] : null);
+  });
   syncFormExtras();
   show('form');
 }
@@ -2031,8 +2134,8 @@ function syncFormExtras() {
   $('#sale-row').hidden = f.status.value !== STATUS.sold;
   // «С какого бюджета оплачен» в продаже нужен, только если «Кто платил» не указан
   f.soldBy.closest('label').hidden = !!payeeOf({ source: f.source.value, buyer: f.buyer.value, consignor: f.consignor.value });
-  const buy = f.buyPrice.value === '' ? null : Number(f.buyPrice.value);
-  const plan = f.planPrice.value === '' ? null : Number(f.planPrice.value);
+  const buy = readCurrency(f.buyPrice)?.rub;
+  const plan = readCurrency(f.planPrice)?.rub;
   const pct = f.commissionPct.value === '' ? null : Number(String(f.commissionPct.value).replace(',', '.'));
   const hint = $('#markup-hint');
   if (commission) {
@@ -2164,6 +2267,12 @@ async function submitForm(e) {
     bad('commissionPct', 'Комиссия — число от 0 до 100 %.'); return;
   }
 
+  for (const key of ['buyPrice', 'planPrice', 'salePrice']) {
+    if (!(key in data)) continue;
+    try { applyCurrency(data, f.elements[key], data[key], form.mode === 'edit'); }
+    catch (error) { bad(key, error.message); return; }
+  }
+
   const btn = $('#form-submit');
   form.saving = true;
   btn.disabled = true;
@@ -2221,6 +2330,7 @@ async function submitForm(e) {
       if (!res.item) loadItems({ silent: true, force: true }).catch(() => {});
     }
   } catch (ex) {
+    refreshChangedQuote(ex, f);
     failure = ex;
   } finally {
     state.pending--;
@@ -2620,6 +2730,7 @@ function openMoney(kind, preset) {
   };
   fill(f.wallet, preset && preset.from);
   fill(f.to, (preset && preset.to) || cashWallets().find((n) => n !== f.wallet.value));
+  setCurrency(f.amount);
   f.amount.value = preset && preset.amount ? preset.amount : '';
   f.date.value = todayIso();
   f.note.value = (preset && preset.note) || '';
@@ -2643,6 +2754,9 @@ async function submitMoney(e) {
   if (!(amount > 0)) { $('#money-error').textContent = 'Укажите сумму больше нуля.'; f.amount.focus(); return; }
   if (f.kind.value === 'transfer' && f.to.value === f.wallet.value) { $('#money-error').textContent = 'Выберите разные кошельки.'; return; }
   const payload = { kind: f.kind.value, wallet: f.wallet.value, to: f.to.value, amount, date: f.date.value || todayIso(), note: f.note.value.trim(), opId: f.dataset.opId };
+  try { applyCurrency(payload, f.amount); }
+  catch (error) { $('#money-error').textContent = error.message; return; }
+  if (!(payload.amount > 0)) { $('#money-error').textContent = 'После пересчёта сумма меньше 1 ₽.'; return; }
   if (!$('#money-source-label').hidden) {
     payload.capitalSource = f.capitalSource.value.trim();
     if (!payload.capitalSource) { $('#money-error').textContent = 'Укажите, откуда поступил капитал.'; f.capitalSource.focus(); return; }
@@ -2656,6 +2770,7 @@ async function submitMoney(e) {
     await loadMoney();
     if (state.view === 'stats' && state.statsTab === 'partners') renderPartners();
   } catch (err) {
+    refreshChangedQuote(err, f);
     $('#money-error').textContent = err.code === 'network'
       ? 'Нет связи — не ясно, записалось ли. Нажмите «Записать» ещё раз: дубля не будет.'
       : err.message;
@@ -2964,6 +3079,7 @@ async function demoApi(action, p) {
   const num = (v) => (v === '' || v === undefined || v === null ? null : Number(v));
   const touch = (it) => { it.changedBy = 'Демо'; it.changedAt = demoDb.stamp() + '.' + Math.random().toString().slice(2, 5); };
   switch (action) {
+    case 'exchangeRates': return { date: '20.12.2026', rates: { CNY: 11, KRW: 0.06, USD: 80 } };
     case 'meta': return { user: { id: 0, name: 'Антон' }, partners: ['Антон', 'Дима'], lists: { ...DEFAULT_LISTS, category: ['Куртки', 'Худи', 'Обувь', 'Сумки', 'Аксессуары', 'Футболки'] } };
     case 'list': return JSON.parse(JSON.stringify(demoDb.items));
     case 'history': return demoLog.slice().reverse().slice(0, 50);
@@ -3024,15 +3140,15 @@ async function demoApi(action, p) {
       touch(it);
       return { id: p.id, version: it.changedAt, item: { ...it } };
     }
-    case 'sell': { const it = find(p.id); Object.assign(it, { status: STATUS.sold, salePrice: p.salePrice, saleDate: isoToRu(p.saleDate), soldBy: p.soldBy || 'Антон' }); touch(it); return { id: p.id, version: it.changedAt }; }
-    case 'setStatus': { const it = find(p.id); Object.assign(it, { status: p.status, salePrice: null, saleDate: '', soldBy: '' }); touch(it); return { id: p.id, version: it.changedAt }; }
+    case 'sell': { const it = find(p.id); Object.assign(it, { status: STATUS.sold, salePrice: p.salePrice, salePriceFx: p.salePriceFx || null, saleDate: isoToRu(p.saleDate), soldBy: p.soldBy || 'Антон' }); touch(it); return { id: p.id, version: it.changedAt }; }
+    case 'setStatus': { const it = find(p.id); Object.assign(it, { status: p.status, salePrice: null, salePriceFx: null, saleDate: '', soldBy: '' }); touch(it); return { id: p.id, version: it.changedAt }; }
     case 'bulkUpdate': {
       let updated = 0;
       demoDb.items.forEach((it) => {
         if (!p.ids.includes(it.id)) return;
         if ('status' in p.patch && it.status === STATUS.sold) return;
         Object.assign(it, p.patch);
-        if ('status' in p.patch) Object.assign(it, { salePrice: null, saleDate: '', soldBy: '' });
+        if ('status' in p.patch) Object.assign(it, { salePrice: null, salePriceFx: null, saleDate: '', soldBy: '' });
         touch(it); updated++;
       });
       return { updated };
@@ -3050,6 +3166,11 @@ async function demoApi(action, p) {
 // ---------------------------------------------------------------- запуск
 
 function bindEvents() {
+  const itemForm = $('#item-form');
+  ['buyPrice', 'planPrice', 'salePrice'].forEach((key) => bindCurrency(itemForm.elements[key], syncFormExtras));
+  bindCurrency($('#sell-form').salePrice, updateSellProfit);
+  bindCurrency($('#money-form').amount);
+
   const syncOnline = () => { $('#offline').hidden = navigator.onLine !== false; };
   window.addEventListener('online', () => { syncOnline(); loadItems({ silent: true }).catch(() => {}); });
   window.addEventListener('offline', syncOnline);

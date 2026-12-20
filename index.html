@@ -12,7 +12,7 @@
   <title>Учёт вещей</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <!-- ?v= — номер версии: меняйте при каждом обновлении, иначе Telegram покажет старые файлы из кеша -->
-  <link rel="stylesheet" href="style.css?v=37">
+  <link rel="stylesheet" href="style.css?v=38">
 </head>
 <body>
   <!-- Заставка с логотипом — пока загружаются данные -->
@@ -143,7 +143,7 @@
         <label>Комиссия, %<input name="commissionPct" type="number" inputmode="decimal" min="0" max="100" step="0.5" placeholder="напр. 20"></label>
       </div>
       <div class="row">
-        <label class="buy-only">Цена закупа, ₽<input name="buyPrice" type="number" inputmode="numeric" min="0" step="1"></label>
+        <label class="buy-only">Цена закупа, ₽<input name="buyPrice" type="number" inputmode="decimal" min="0" step="any"></label>
         <label><span id="buydate-label">Дата закупа</span><input name="buyDate" type="date"></label>
       </div>
       <div class="row buy-only">
@@ -151,13 +151,13 @@
         <label>У кого куплено<input name="seller" autocomplete="off"></label>
       </div>
       <h4 class="form-section">Продажа</h4>
-      <label>Цена продажи план, ₽<input name="planPrice" type="number" inputmode="numeric" min="0" step="1"></label>
+      <label>Цена продажи план, ₽<input name="planPrice" type="number" inputmode="decimal" min="0" step="any"></label>
       <p id="markup-hint" class="hint"></p>
       <fieldset id="sale-fields">
         <label>Статус<select name="status"></select></label>
         <div id="sale-row">
           <div class="row">
-            <label>Цена продажи, ₽<input name="salePrice" type="number" inputmode="numeric" min="0" step="1"></label>
+            <label>Цена продажи, ₽<input name="salePrice" type="number" inputmode="decimal" min="0" step="any"></label>
             <label>Дата продажи<input name="saleDate" type="date"></label>
           </div>
           <label>С какого бюджета оплачен<select name="soldBy" data-list="partners"></select></label>
@@ -223,7 +223,7 @@
       <div class="sheet-grip" aria-hidden="true"></div>
       <h3 id="sell-h">Отметить «Продано»</h3>
       <p id="sell-title" class="muted"></p>
-      <label>Цена продажи, ₽ *<input name="salePrice" type="number" inputmode="numeric" min="0" step="1" required></label>
+      <label>Цена продажи, ₽ *<input name="salePrice" type="number" inputmode="decimal" min="0" step="any" required></label>
       <div id="sell-quick" class="quick-prices"></div>
       <div class="row">
         <label>Дата продажи<input name="saleDate" type="date"></label>
@@ -248,7 +248,7 @@
         <label id="money-wallet-label">Кошелёк<select name="wallet"></select></label>
         <label id="money-to-label" hidden>Куда<select name="to"></select></label>
       </div>
-      <label>Сумма, ₽ *<input name="amount" type="number" inputmode="numeric" min="1" step="1" required></label>
+      <label>Сумма, ₽ *<input name="amount" type="number" inputmode="decimal" min="0" step="any" required></label>
       <div class="row">
         <label>Дата<input name="date" type="date"></label>
         <label>Комментарий<input name="note" maxlength="200" autocomplete="off" placeholder="напр. стартовые"></label>
@@ -291,7 +291,7 @@
 
   <div id="toast" class="toast" hidden role="status"></div>
 
-  <script src="config.js?v=37"></script>
-  <script src="app.js?v=37"></script>
+  <script src="config.js?v=38"></script>
+  <script src="app.js?v=38"></script>
 </body>
 </html>
