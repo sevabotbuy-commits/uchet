@@ -29,12 +29,15 @@ async function checkForUpdate() {
 }
 const STATUS = { idea: 'Можно купить', inTransit: 'В пути', inStock: 'В наличии', reserved: 'Бронь', sold: 'Продано' };
 // «Можно купить» — отдельная вкладка присмотренных вещей: в деньги, «Все», статистику и отчёты не входит.
-const TABS = [STATUS.inTransit, STATUS.inStock, STATUS.reserved, STATUS.sold, 'Все', STATUS.idea];
+const ARCHIVE_TAB = 'Архив';
+const TABS = [STATUS.inTransit, STATUS.inStock, STATUS.reserved, STATUS.sold, 'Все', STATUS.idea, ARCHIVE_TAB];
+const isArchived = (item) => item.archived === true || /^(да|true)$/i.test(String(item.archived || '').trim());
+const inTab = (item, tab) => tab === ARCHIVE_TAB ? isArchived(item) : !isArchived(item) && (tab === 'Все' ? inAllTab(item) : item.status === tab);
 const isIdea = (i) => i.status === STATUS.idea;
 /** Вещи «в учёте» — без присмотренных. */
-const realItems = () => state.items.filter((i) => !isIdea(i));
+const realItems = () => state.items.filter((i) => !isIdea(i) && !isArchived(i));
 /** Вкладка «Все» — вещи в работе: без проданных (они только в «Продано») и без «Можно купить». */
-const inAllTab = (i) => !isIdea(i) && i.status !== STATUS.sold;
+const inAllTab = (i) => !isArchived(i) && !isIdea(i) && i.status !== STATUS.sold;
 const STALE_DAYS = 60;          // «долго лежит»
 const AUTO_REFRESH_MS = 60000;  // при возврате в приложение обновлять, если данные старше минуты
 const CACHE_KEY = DEMO ? 'uv.demo.cache' : 'uv.cache';
@@ -171,7 +174,7 @@ function daysHeld(item) {
   const to = item.status === STATUS.sold ? parseRuDate(item.saleDate) : new Date();
   return to ? Math.max(0, dayDiff(from, to)) : null;
 }
-const isStale = (item) => item.status !== STATUS.sold && !isIdea(item) && (daysHeld(item) || 0) >= STALE_DAYS;
+const isStale = (item) => !isArchived(item) && item.status !== STATUS.sold && !isIdea(item) && (daysHeld(item) || 0) >= STALE_DAYS;
 
 const storage = {
   get(key) { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; } },
@@ -461,20 +464,20 @@ const tabIndex = (t) => TABS.indexOf(t);
 function renderTabs() {
   const box = $('#status-tabs');
   box.replaceChildren(tabIndicator, ...TABS.map((t) => {
-    const n = t === 'Все' ? state.items.filter(inAllTab).length : state.items.filter((i) => i.status === t).length;
+    const n = state.items.filter((item) => inTab(item, t)).length;
     return el('button', {
       type: 'button', role: 'tab', 'aria-selected': String(state.tab === t),
       onclick: () => switchTab(t),
     }, t, n ? el('span', { class: 'count' }, n) : null);
   }));
-  positionIndicator(tabIndex(state.tab), true);
+  positionIndicator(tabIndex(state.tab), true, 'instant');
   // ширины вкладок могут уточниться после отрисовки списка — догоняем
   clearTimeout(renderTabs.t);
-  renderTabs.t = setTimeout(() => { if (!state.tabSwiping) positionIndicator(tabIndex(state.tab), true); }, 0);
+  renderTabs.t = setTimeout(() => { if (!state.tabSwiping) positionIndicator(tabIndex(state.tab), true, 'instant'); }, 0);
 }
 
 /** Поставить ползунок на «дробную» вкладку (1.4 — между 2-й и 3-й) — так он едет за пальцем. */
-function positionIndicator(pos, animate) {
+function positionIndicator(pos, animate, scrollBehavior = 'smooth') {
   const box = $('#status-tabs');
   const btns = [...box.querySelectorAll('button')];
   if (!btns.length) return;
@@ -491,7 +494,7 @@ function positionIndicator(pos, animate) {
   btns.forEach((b, i) => b.classList.toggle('near', i === near));
   // Вкладка за краем полосы — подкрутить полосу, чтобы ползунок был виден
   if (animate && (x < box.scrollLeft || x + w > box.scrollLeft + box.clientWidth)) {
-    box.scrollTo({ left: Math.max(0, x - 24), behavior: 'smooth' });
+    box.scrollTo({ left: Math.max(0, x - 24), behavior: scrollBehavior });
   }
 }
 
@@ -580,7 +583,7 @@ function bindTabSwipe() {
 }
 
 function renderChips() {
-  const pool = state.tab === 'Все' ? state.items.filter(inAllTab) : state.items.filter((i) => i.status === state.tab);
+  const pool = state.items.filter((item) => inTab(item, state.tab));
   const cats = [...new Set(pool.map((i) => i.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
   // Выбранной категории нет в этой вкладке — сбрасываем выбор, а не показываем её с нулём
   if (state.category && !cats.includes(state.category)) state.category = '';
@@ -597,7 +600,7 @@ function monthSales(offset = 0) {
   const ref = new Date(now.getFullYear(), now.getMonth() - offset, 1);
   return state.items.filter((i) => {
     const d = parseRuDate(i.saleDate);
-    return i.status === STATUS.sold && d && d.getMonth() === ref.getMonth() && d.getFullYear() === ref.getFullYear();
+    return !isArchived(i) && i.status === STATUS.sold && d && d.getMonth() === ref.getMonth() && d.getFullYear() === ref.getFullYear();
   });
 }
 
@@ -678,8 +681,7 @@ function filtered(tab = state.tab) {
   return state.items
     .map((i, idx) => Object.assign({}, i, { _idx: idx }))
     .filter((i) => {
-      if (tab !== 'Все' && i.status !== tab) return false;
-      if (tab === 'Все' && !inAllTab(i)) return false; // проданные и присмотренные — только в своих вкладках
+      if (!inTab(i, tab)) return false;
       if (state.owner && ownerOf(i) !== state.owner) return false;
       if (state.category && i.category !== state.category) return false;
       if (!words.length) return true;
@@ -703,7 +705,9 @@ function itemRow(item, onClick, swipeable) {
   if (isStale(item)) tags.push(el('span', { class: 'badge' }, `${daysHeld(item)} дн.`));
   if (item.authenticity === 'Есть сомнения') tags.push(el('span', { class: 'badge warn' }, 'Сомнения'));
   let sub;
-  if (item.status === STATUS.sold) {
+  if (isArchived(item)) {
+    sub = el('small', { class: 'muted-small' }, 'До архива: ' + item.status);
+  } else if (item.status === STATUS.sold) {
     sub = p !== null ? el('small', { class: p >= 0 ? 'profit-plus' : 'profit-minus' }, signedRub(p)) : null;
   } else if (isCommission(item)) {
     const c = commissionFrom(item, item.planPrice);
@@ -898,8 +902,8 @@ function bulkPick(field) {
 async function applyBulk(field, value) {
   const ids = [...state.select];
   // Статус массово не трогает проданные и «Можно купить» (иначе присмотренная вещь станет «купленной» без «Кто платил»)
-  const targets = state.items.filter((i) => ids.includes(i.id) && !(field === 'status' && (i.status === STATUS.sold || isIdea(i))));
-  if (!targets.length) { exitSelect(); toast('Ничего не изменено: проданные и «Можно купить» массово не меняются'); return; }
+  const targets = state.items.filter((i) => ids.includes(i.id) && !isArchived(i) && !(field === 'status' && (i.status === STATUS.sold || isIdea(i))));
+  if (!targets.length) { exitSelect(); toast('Ничего не изменено: архивные вещи нужно сначала восстановить; проданные и «Можно купить» массово не меняются'); return; }
   const before = targets.map((i) => ({ ...i }));
   targets.forEach((i) => {
     i[field] = value;
@@ -911,7 +915,7 @@ async function applyBulk(field, value) {
   exitSelect();
   haptic('success');
   toast(`${BULK_LABELS[field]}: ${value || 'не указано'} — ${pieces(targets.length)}`
-    + (skipped ? ` (проданные и «Можно купить» не тронуты: ${skipped})` : ''));
+    + (skipped ? ` (архивные, проданные и «Можно купить» не тронуты: ${skipped})` : ''));
   try {
     await api('bulkUpdate', { ids: targets.map((i) => i.id), patch: { [field]: value } });
     state.pending--;
@@ -1138,6 +1142,7 @@ function renderList() {
       [STATUS.inStock]: ['В наличии пусто', 'Добавьте вещь или отметьте «Получена» у той, что в пути.'],
       [STATUS.reserved]: ['Броней нет', 'Отложить вещь для покупателя — «В бронь» в её карточке.'],
       [STATUS.sold]: ['Продаж пока нет', 'Отметьте продажу кнопкой «Продано» в карточке вещи.'],
+      [ARCHIVE_TAB]: ['Архив пуст', 'Нажмите «В архив» в карточке вещи. Все данные и фото сохранятся, а вещь перестанет участвовать в расчётах.'],
     };
     const filteredOut = state.query || state.category || state.owner;
     const [title, text] = !state.items.length ? ['Вещей пока нет', 'Начните с первой — фото, название и цена закупа.']
@@ -1151,7 +1156,9 @@ function renderList() {
     box.replaceChildren(el('li', {}, empty));
     return;
   }
-  if (state.tab === STATUS.sold) {
+  if (state.tab === ARCHIVE_TAB) {
+    note.textContent = `${pieces(list.length)} · не участвуют в расчётах`;
+  } else if (state.tab === STATUS.sold) {
     const total = list.reduce((s, i) => s + (profitOf(i) || 0), 0);
     const revenue = list.reduce((s, i) => s + (i.salePrice || 0), 0);
     note.textContent = `${pieces(list.length)} на ${rub(revenue)}, прибыль ${signedRub(total)}`;
@@ -1499,8 +1506,10 @@ function openItem(id, opts) {
   counter.hidden = !(nav !== -1 && state.navIds.length > 1);
   counter.textContent = nav !== -1 ? `${nav + 1} / ${state.navIds.length}` : '';
   const st = $('#item-status');
-  st.textContent = item.status || '—';
-  st.className = 'status ' + (STATUS_CLASS[item.status] || '');
+  st.textContent = isArchived(item) ? ARCHIVE_TAB : (item.status || '—');
+  st.className = 'status ' + (isArchived(item) ? '' : (STATUS_CLASS[item.status] || ''));
+  $('#btn-edit').hidden = isArchived(item);
+  $('#btn-clone').hidden = isArchived(item);
 
   const photo = $('#item-photo');
   photo.dataset.photo = item.id;
@@ -1525,7 +1534,9 @@ function openItem(id, opts) {
 
   const p = profitOf(item);
   const big = $('#item-price');
-  if (item.status === STATUS.sold) {
+  if (isArchived(item)) {
+    big.textContent = rub(item.status === STATUS.sold ? item.salePrice : item.planPrice);
+  } else if (item.status === STATUS.sold) {
     big.replaceChildren(rub(item.salePrice), p !== null ? el('small', { class: p >= 0 ? 'profit-plus' : 'profit-minus' }, signedRub(p)) : null);
   } else {
     const gain = plannedGain(item);
@@ -1543,11 +1554,16 @@ function openItem(id, opts) {
   const subBox = $('#item-subprice');
   subBox.replaceChildren(sub.join(' · '));
   // Не указано, кто платил, — ссылка «указать» прямо здесь (одно нажатие вместо «Изменить»)
-  if (!isCommission(item) && item.status !== STATUS.idea && (item.buyer || (isNum(item.buyPrice) && item.buyPrice > 0))) {
+  if (!isArchived(item) && !isCommission(item) && item.status !== STATUS.idea && (item.buyer || (isNum(item.buyPrice) && item.buyPrice > 0))) {
     subBox.append(sub.length ? ' · ' : '', el('button', { type: 'button', class: 'inline-link', onclick: () => pickBuyer(item) }, item.buyer ? 'сменить покупателя' : 'указать, кто платил'));
   }
 
   const rows = [];
+  if (isArchived(item)) {
+    rows.push(el('dt', {}, 'До архивации'), el('dd', {}, item.status || '—'));
+    if (item.archivedAt) rows.push(el('dt', {}, 'В архиве с'), el('dd', {}, item.archivedAt));
+    rows.push(el('dt', {}, 'Учёт'), el('dd', {}, 'Не участвует в расчётах'));
+  }
   [['buyPrice', 'Закупка'], ['planPrice', 'План'], ['salePrice', 'Продажа']].forEach(([key, label]) => {
     const fx = item[key + 'Fx'];
     if (fx && fx.rub === item[key]) rows.push(el('dt', {}, label + ' в валюте'), el('dd', {}, currencyText(fx) + ' · ЦБ ' + fx.date));
@@ -1592,6 +1608,8 @@ function openItem(id, opts) {
   if (isStale(item) && isNum(item.planPrice) && item.planPrice >= 1000) {
     actions.push(el('button', { type: 'button', class: 'wide-row', onclick: discount10 }, `Скинуть 10% → ${rub(discounted(item.planPrice))}`));
   }
+  if (isArchived(item)) actions.splice(0, actions.length, btn('Восстановить из архива', () => changeArchived(false), 'primary wide-row'));
+  else actions.push(btn('В архив', () => changeArchived(true), 'wide-row'));
   $('#item-actions').replaceChildren(...actions);
   show('item', opts);
 }
@@ -1735,6 +1753,17 @@ async function discount10() {
   const margin = isNum(item.buyPrice) ? ` Наценка станет ${signedRub(next - item.buyPrice)}.` : '';
   if (!(await ask(`Снизить плановую цену с ${rub(item.planPrice)} до ${rub(next)}?${margin}`))) return;
   optimistic(item, { planPrice: next, planPriceFx: null }, (v) => api('update', { id: item.id, version: v, planPrice: next }), `Новая цена: ${rub(next)}`);
+}
+
+async function changeArchived(archived) {
+  const item = state.current;
+  const message = archived
+    ? 'Убрать вещь в архив? Фото и данные сохранятся, но закупка и продажа этой вещи больше не будут учитываться в деньгах, прибыли и статистике.'
+    : `Восстановить вещь в статусе «${item.status}»? Она снова будет учитываться в расчётах.`;
+  if (!(await ask(message))) return;
+  await optimistic(item, { archived, archivedAt: archived ? new Date().toLocaleString('ru-RU') : '' },
+    (version) => api(archived ? 'archive' : 'restore', { id: item.id, version }),
+    archived ? 'Вещь в архиве — из расчётов исключена' : 'Вещь восстановлена');
 }
 
 async function changeStatus(status) {
@@ -2721,7 +2750,7 @@ function settlement() {
     const k = from + '→' + to;
     debt.set(k, (debt.get(k) || 0) + v);
   };
-  state.items.forEach((i) => {
+  realItems().forEach((i) => {
     const split = saleSplit(i);
     if (!split) return;
     const holder = walletOf(i.soldBy);
@@ -2990,7 +3019,7 @@ async function loadHistory() {
 
 function renderGeneralStats() {
   const onHand = realItems().filter((i) => i.status !== STATUS.sold);
-  const sold = state.items.filter((i) => i.status === STATUS.sold);
+  const sold = realItems().filter((i) => i.status === STATUS.sold);
   const stockCost = onHand.reduce((s, i) => s + (i.buyPrice || 0), 0);
   const planSum = onHand.reduce((s, i) => s + (i.planPrice || 0), 0);
   const potential = onHand.reduce((s, i) => s + (plannedGain(i) || 0), 0);
@@ -3183,11 +3212,12 @@ function demoRecord(text, id) {
 }
 
 async function demoApi(action, p) {
-  if (['add', 'update', 'sell', 'setStatus', 'delete', 'bulkUpdate', 'bulkDelete'].includes(action)) {
+  if (['add', 'update', 'sell', 'setStatus', 'archive', 'restore', 'delete', 'bulkUpdate', 'bulkDelete'].includes(action)) {
     const it = p.id && demoDb.items.find((i) => i.id === p.id);
     const title = it ? it.title : (p.title || '');
     const texts = { add: '🆕 Антон добавил(а) «' + title + '»', update: '✏️ Антон изменил(а) «' + title + '»', sell: '💰 Антон продал(а) «' + title + '»',
       setStatus: '🔁 Антон: «' + title + '» → ' + p.status, delete: '🗑 Антон удалил(а) «' + title + '»',
+      archive: 'Антон убрал(а) в архив «' + title + '»', restore: 'Антон восстановил(а) из архива «' + title + '»',
       bulkUpdate: '✏️ Антон изменил(а) ' + (p.ids || []).length + ' шт.', bulkDelete: '🗑 Антон удалил(а) ' + (p.ids || []).length + ' шт.' };
     demoRecord(texts[action], p.id);
   }
@@ -3196,6 +3226,7 @@ async function demoApi(action, p) {
     const it = demoDb.items.find((i) => i.id === id);
     if (!it) throw Object.assign(new Error('Вещь не найдена — возможно, её удалили. Обновите список.'), { code: 'notfound' });
     if (p.version && p.version !== it.changedAt) throw Object.assign(new Error('Вещь только что изменили. Данные обновлены — проверьте и повторите.'), { code: 'conflict' });
+    if (isArchived(it) && ['update', 'sell', 'setStatus'].includes(action)) throw Object.assign(new Error('Сначала восстановите вещь из архива.'), { code: 'validation' });
     return it;
   };
   const num = (v) => (v === '' || v === undefined || v === null ? null : Number(v));
@@ -3270,12 +3301,22 @@ async function demoApi(action, p) {
       touch(it);
       return { id: p.id, version: it.changedAt, item: { ...it } };
     }
+    case 'archive':
+    case 'restore': {
+      const it = find(p.id);
+      if (isArchived(it) !== (action === 'archive')) {
+        it.archived = action === 'archive';
+        it.archivedAt = it.archived ? new Date().toLocaleString('ru-RU') : '';
+        touch(it);
+      }
+      return { id: it.id, version: it.changedAt, item: { ...it } };
+    }
     case 'sell': { const it = find(p.id); Object.assign(it, { status: STATUS.sold, salePrice: p.salePrice, salePriceFx: p.salePriceFx || null, saleDate: isoToRu(p.saleDate), soldBy: p.soldBy || 'Антон' }); touch(it); return { id: p.id, version: it.changedAt }; }
     case 'setStatus': { const it = find(p.id); Object.assign(it, { status: p.status, salePrice: null, salePriceFx: null, saleDate: '', soldBy: '' }); touch(it); return { id: p.id, version: it.changedAt }; }
     case 'bulkUpdate': {
       let updated = 0;
       demoDb.items.forEach((it) => {
-        if (!p.ids.includes(it.id)) return;
+        if (!p.ids.includes(it.id) || isArchived(it)) return;
         if ('status' in p.patch && it.status === STATUS.sold) return;
         Object.assign(it, p.patch);
         if ('status' in p.patch) Object.assign(it, { salePrice: null, salePriceFx: null, saleDate: '', soldBy: '' });
