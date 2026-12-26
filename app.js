@@ -2451,6 +2451,26 @@ const CASH_OF = { 'Арсений': COMMON };
 /** Куда ложатся деньги с продажи, полученные этим человеком. */
 const cashWallet = (n) => CASH_OF[n] || n;
 function cashWallets() { return walletList(); }
+
+const ACCOUNT_CURRENCIES = ['RUB', 'USD', 'CNY', 'KRW'];
+const CURRENCY_SYMBOLS = { RUB: '₽', USD: '$', CNY: '¥', KRW: '₩' };
+function accountMoney(amount, currency) {
+  return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: currency === 'KRW' ? 4 : 2 }).format(amount) + ' ' + CURRENCY_SYMBOLS[currency];
+}
+
+function priceInCurrency(item, field) {
+  const foreign = item[field + 'Fx'];
+  return foreign && foreign.rub === item[field] && ACCOUNT_CURRENCIES.includes(foreign.currency)
+    ? { currency: foreign.currency, amount: foreign.amount }
+    : { currency: 'RUB', amount: item[field] || 0 };
+}
+
+function operationInCurrency(operation) {
+  const foreign = operation.amountFx;
+  return foreign && foreign.rub === operation.amount && ACCOUNT_CURRENCIES.includes(foreign.currency)
+    ? { currency: foreign.currency, amount: foreign.amount }
+    : { currency: 'RUB', amount: operation.amount };
+}
 /** Имя из таблицы → кошелёк из списка («сева », «СЕВА» → «Сева»). Чужое/старое имя → '' (не указано). */
 function walletOf(n) {
   const k = String(n || '').trim().toLowerCase();
@@ -2488,22 +2508,33 @@ async function loadMoney() {
  */
 function moneyByWallet() {
   const w = new Map(cashWallets().map((n) => [n, { name: n, free: 0, own: 0, clothes: 0, clothesCount: 0, ops: 0, sales: 0, buys: 0, byStatus: {} }]));
+  const accounts = new Map(ACCOUNT_CURRENCIES.map((currency) => [currency,
+    { name: COMMON, currency, free: 0, rubFree: 0, clothes: 0, byStatus: {} }]));
   const get = (n) => w.get(walletOf(n)) || null;
   let unknownBuy = 0, unknownBuyCount = 0, unknownSale = 0;
   // События по времени: пополнения/выводы (0), закупки (1), продажи (2). Без даты: закупка — в начало, продажа — в конец.
   const ev = [];
   const t = (ru, dflt) => { const d = parseRuDate(ru); return d ? d.getTime() : dflt; };
-  state.money.forEach((m) => { const r = get(m.wallet); if (r) ev.push({ r, at: t(m.date, 0), order: 0, amount: m.amount, op: true }); });
+  state.money.forEach((m) => { const r = get(m.wallet); if (r) ev.push({ r, at: t(m.date, 0), order: 0, amount: m.amount, native: operationInCurrency(m), op: true }); });
   realItems().forEach((i) => {
-    if (!isCommission(i) && isNum(i.buyPrice) && i.buyPrice > 0) {
+    if (!isCommission(i) && isNum(i.buyPrice) && priceInCurrency(i, 'buyPrice').amount > 0) {
       const r = get(i.buyer);
       if (r) {
-        ev.push({ r, at: t(i.buyDate, -Infinity), order: 1, amount: -i.buyPrice, buy: true });
+        const native = priceInCurrency(i, 'buyPrice');
+        ev.push({ r, at: t(i.buyDate, -Infinity), order: 1, amount: -i.buyPrice,
+          native: { currency: native.currency, amount: -native.amount }, buy: true });
         r.buys += i.buyPrice;
         if (i.status !== STATUS.sold) {
           r.clothes += i.buyPrice; r.clothesCount++;
           const st = r.byStatus[i.status] || (r.byStatus[i.status] = { sum: 0, count: 0 });
           st.sum += i.buyPrice; st.count++;
+          if (r.name === COMMON) {
+            const account = accounts.get(native.currency);
+            account.clothes += native.amount;
+            const holding = account.byStatus[i.status] || (account.byStatus[i.status] = { sum: 0, count: 0 });
+            holding.sum += native.amount;
+            holding.count++;
+          }
         }
       } else { unknownBuy += i.buyPrice; unknownBuyCount++; }
     }
@@ -2513,16 +2544,27 @@ function moneyByWallet() {
       const r = payee ? w.get(cashWallet(payee)) : null;
       if (!r) { unknownSale++; return; }
       const at = t(i.saleDate, Infinity);
-      const add = (rr, cash) => { if (!rr || !cash) return; ev.push({ r: rr, at, order: 2, amount: cash }); rr.sales += cash; };
+      const native = priceInCurrency(i, 'salePrice');
+      const add = (rr, cash, nativeAmount = native.amount) => {
+        if (!rr || (!cash && !nativeAmount)) return;
+        ev.push({ r: rr, at, order: 2, amount: cash, native: { currency: native.currency, amount: nativeAmount } });
+        rr.sales += cash;
+      };
       if (isCommission(i)) {
         const fee = commissionFrom(i, i.salePrice) || 0;
-        if (!walletOf(i.consignor)) add(w.get(COMMON), fee); // чужая вещь: у нас только комиссия
-        else { add(r, i.salePrice - fee); add(w.get(COMMON), fee); } // своя: владельцу цена − комиссия
+        const nativeFee = native.currency === 'RUB' ? fee : native.amount * (i.commissionPct || 0) / 100;
+        if (!walletOf(i.consignor)) add(w.get(COMMON), fee, nativeFee);
+        else { add(r, i.salePrice - fee, native.amount - nativeFee); add(w.get(COMMON), fee, nativeFee); }
       } else add(r, i.salePrice);
     }
   });
   ev.sort((a, b) => (a.at - b.at) || (a.order - b.order));
   ev.forEach((e) => {
+    if (e.r.name === COMMON) {
+      const account = accounts.get(e.native.currency);
+      account.free += e.native.amount;
+      account.rubFree += e.amount;
+    }
     if (e.op) e.r.ops += e.amount;
     if (e.buy && e.r.name === COMMON) {
       e.r.free += e.amount; // «Общие» могут уйти в минус — тогда нужно внести капитал
@@ -2534,7 +2576,8 @@ function moneyByWallet() {
       e.r.free = Math.min(e.r.free, 0) + Math.max(0, avail - need);
     } else e.r.free += e.amount;
   });
-  return { wallets: [...w.values()], unknownBuy, unknownBuyCount, unknownSale };
+  accounts.forEach((account) => { account.free = Math.round(account.free * 1e8) / 1e8; });
+  return { wallets: [...w.values()], accounts: [...accounts.values()], unknownBuy, unknownBuyCount, unknownSale };
 }
 
 /**
@@ -2652,24 +2695,31 @@ function renderMoney() {
       el('button', { type: 'button', class: 'primary', onclick: () => { state.moneyStatus = 'loading'; renderMoney(); loadMoney(); } }, 'Повторить'));
   } else banner.hidden = true;
   if (blocked) {
-    box.replaceChildren(...walletList().map(() => el('div', { class: 'money-card skel' })));
+    box.replaceChildren(...Array.from({ length: walletList().length + 3 }, () => el('div', { class: 'money-card skel' })));
     $('#money-note').textContent = '';
     $('#money-ops').replaceChildren(el('li', { class: 'history-skel' }), el('li', { class: 'history-skel' }));
     return;
   }
   const m = moneyByWallet();
-  box.classList.toggle('odd', m.wallets.length % 2 === 1);
-  box.replaceChildren(...m.wallets.map((w) => el('div', { class: 'money-card' + (w.name === COMMON ? ' common' : '') },
-    el('button', { type: 'button', class: 'money-name name-link', onclick: () => openOwner(w.name) }, w.name === COMMON ? '🏦 Общие' : '👤 ' + w.name, el('span', { class: 'name-go', 'aria-hidden': 'true' }, '›')),
+  const cards = [...m.accounts, ...m.wallets.filter((wallet) => wallet.name !== COMMON)];
+  box.classList.remove('odd');
+  box.replaceChildren(...cards.map((w) => {
+    const currency = w.currency || 'RUB';
+    const display = (amount) => accountMoney(amount, currency);
+    return el('div', { class: 'money-card' + (w.currency ? ' common currency-account' : ''), 'data-currency': w.currency },
+    el('button', { type: 'button', class: 'money-name name-link', onclick: () => openOwner(w.name) }, w.currency ? CURRENCIES[currency] : '👤 ' + w.name, el('span', { class: 'name-go', 'aria-hidden': 'true' }, '›')),
+    w.currency ? el('div', { class: 'muted-small' }, 'Общий счёт · ' + currency) : null,
     el('div', { class: 'money-free-label' }, 'Свободные'),
-    el('div', { class: 'money-free ' + (w.free < 0 ? 'profit-minus' : '') }, rub(w.free)),
+    el('div', { class: 'money-free ' + (w.free < 0 ? 'profit-minus' : '') }, display(w.free)),
+    w.currency && currency !== 'RUB' ? el('div', { class: 'muted-small' }, 'В учёте ' + rub(w.rubFree)) : null,
     ...[[STATUS.inStock, 'В наличии'], [STATUS.inTransit, 'В пути'], [STATUS.reserved, 'В брони']].map(([st, label]) => {
       const v = w.byStatus[st] || { sum: 0, count: 0 };
-      return el('div', { class: 'money-row' }, el('span', {}, label), el('b', {}, rub(v.sum)), el('small', {}, pieces(v.count)));
+      return el('div', { class: 'money-row' }, el('span', {}, label), el('b', {}, display(v.sum)), el('small', {}, pieces(v.count)));
     }),
-    w.name === COMMON ? el('button', { type: 'button', class: 'money-capital', onclick: () => openMoney('in', { from: COMMON, capital: true }) }, '＋ Внести капитал') : null,
-    el('button', { type: 'button', class: 'money-capital', onclick: () => openMoney('out', { from: w.name }) }, '− Вывести'),
-    el('div', { class: 'money-row total' }, el('span', {}, 'Общее'), el('b', {}, rub(w.free + w.clothes))))));
+    w.currency ? el('button', { type: 'button', class: 'money-capital', onclick: () => openMoney('in', { from: COMMON, currency, capital: true }) }, '＋ Внести капитал') : null,
+    el('button', { type: 'button', class: 'money-capital', onclick: () => openMoney('out', { from: w.name, currency }) }, '− Вывести'),
+    el('div', { class: 'money-row total' }, el('span', {}, 'Общее'), el('b', {}, display(w.free + w.clothes))));
+  }));
   const notes = [];
   if (m.unknownBuyCount) notes.push(`${pieces(m.unknownBuyCount)} на ${rub(m.unknownBuy)} без «Кто платил» — не вычтены ни из чьих денег.`);
   if (m.unknownSale) notes.push(`Продаж без «Кто платил»: ${m.unknownSale} — не учтены.`);
@@ -2684,13 +2734,18 @@ function renderMoney() {
   more.onclick = () => { state.moneyAllOps = !state.moneyAllOps; renderMoney(); };
   $('#money-ops').replaceChildren(...(ops.length ? ops.map((op) => {
     const pair = op.link ? state.money.filter((o) => o.link === op.link) : [op];
-    const from = pair.find((o) => o.amount < 0), to = pair.find((o) => o.amount > 0);
+    const from = pair.find((o) => operationInCurrency(o).amount < 0), to = pair.find((o) => operationInCurrency(o).amount > 0);
+    const native = operationInCurrency(op);
+    const formatOperation = (operation) => {
+      const value = operationInCurrency(operation);
+      return accountMoney(Math.abs(value.amount), value.currency);
+    };
     const text = op.link && from && to
-      ? `🔁 ${cashLabel(from.wallet)} → ${cashLabel(to.wallet)}: ${rub(to.amount)}`
-      : (op.amount >= 0 ? `➕ ${cashLabel(op.wallet)}: +${rub(op.amount)}` : `➖ ${cashLabel(op.wallet)}: −${rub(-op.amount)}`);
+      ? `🔁 ${cashLabel(from.wallet)} → ${cashLabel(to.wallet)}: ${formatOperation(to)}`
+      : (native.amount >= 0 ? `➕ ${cashLabel(op.wallet)}: +${formatOperation(op)}` : `➖ ${cashLabel(op.wallet)}: −${formatOperation(op)}`);
     return el('li', { class: 'history-row money-op' },
       el('div', { class: 'history-text' }, text, op.note ? el('div', { class: 'muted-small' }, op.note) : null,
-        op.who && !op.link ? el('div', { class: 'muted-small' }, (op.amount < 0 ? 'Вывел(а): ' : 'Внёс(ла): ') + op.who) : null),
+        op.who && !op.link ? el('div', { class: 'muted-small' }, (native.amount < 0 ? 'Вывел(а): ' : 'Внёс(ла): ') + op.who) : null),
       el('div', { class: 'history-when' }, op.date),
       el('button', { type: 'button', class: 'op-del', 'aria-label': 'Удалить операцию', onclick: () => deleteMoneyOp(op) }, '×'));
   }) : [el('li', { class: 'muted' }, 'Операций пока нет.')]));
@@ -2731,6 +2786,11 @@ function openMoney(kind, preset) {
   fill(f.wallet, preset && preset.from);
   fill(f.to, (preset && preset.to) || cashWallets().find((n) => n !== f.wallet.value));
   setCurrency(f.amount);
+  if (preset?.currency) {
+    const currencyInput = moneyInputs.get(f.amount);
+    currencyInput.select.value = preset.currency;
+    currencyInput.refreshQuote();
+  }
   f.amount.value = preset && preset.amount ? preset.amount : '';
   f.date.value = todayIso();
   f.note.value = (preset && preset.note) || '';
@@ -2756,7 +2816,7 @@ async function submitMoney(e) {
   const payload = { kind: f.kind.value, wallet: f.wallet.value, to: f.to.value, amount, date: f.date.value || todayIso(), note: f.note.value.trim(), opId: f.dataset.opId };
   try { applyCurrency(payload, f.amount); }
   catch (error) { $('#money-error').textContent = error.message; return; }
-  if (!(payload.amount > 0)) { $('#money-error').textContent = 'После пересчёта сумма меньше 1 ₽.'; return; }
+  if (!(payload.amount > 0) && !payload.amountFx) { $('#money-error').textContent = 'Укажите сумму больше нуля.'; return; }
   if (!$('#money-source-label').hidden) {
     payload.capitalSource = f.capitalSource.value.trim();
     if (!payload.capitalSource) { $('#money-error').textContent = 'Укажите, откуда поступил капитал.'; f.capitalSource.focus(); return; }
@@ -3088,10 +3148,11 @@ async function demoApi(action, p) {
       const nid = () => Math.random().toString(16).slice(2, 10);
       const date = isoToRu(p.date || todayIso());
       const note = p.capitalSource ? 'Капитал · Источник: ' + p.capitalSource + (p.note ? ' · ' + p.note : '') : p.note || '';
+      const foreign = (sign) => p.amountFx ? { ...p.amountFx, amount: sign * p.amountFx.amount, rub: sign * p.amount } : null;
       if (p.kind === 'transfer') {
         const link = nid();
-        demoDb.money.push({ id: nid(), date, wallet: p.wallet, amount: -p.amount, note: p.note || '', link }, { id: nid(), date, wallet: p.to, amount: p.amount, note: p.note || '', link });
-      } else demoDb.money.push({ id: nid(), date, wallet: p.wallet, amount: p.kind === 'in' ? p.amount : -p.amount, note, who: 'Антон', link: '' });
+        demoDb.money.push({ id: nid(), date, wallet: p.wallet, amount: -p.amount, amountFx: foreign(-1), note: p.note || '', link }, { id: nid(), date, wallet: p.to, amount: p.amount, amountFx: foreign(1), note: p.note || '', link });
+      } else demoDb.money.push({ id: nid(), date, wallet: p.wallet, amount: p.kind === 'in' ? p.amount : -p.amount, amountFx: foreign(p.kind === 'in' ? 1 : -1), note, who: 'Антон', link: '' });
       return { ok: true };
     }
     case 'moneyDelete': {

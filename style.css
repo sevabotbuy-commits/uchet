@@ -742,6 +742,10 @@ body:has(.sheet:not([hidden])) .toast { bottom: auto; top: calc(12px + env(safe-
 .currency-field select { min-height: 44px; padding-inline: 5px; font-size: 13px; }
 .currency-hint { grid-column: 1 / -1; margin: 3px 0 0; font-size: 12px; }
 .currency-hint:empty { display: none; }
+.money-card.currency-account { min-width: 0; }
+.currency-account .money-row b { overflow-wrap: anywhere; min-width: 0; }
+.currency-account .money-name { font-size: 16px; }
+.currency-account .money-capital { font-size: 12px; padding-inline: 4px; }
 .row > .currency-field { flex: 1.4; }
 .row:has(> .currency-field) { align-items: start; }
 .currency-field { margin-bottom: 12px; }
