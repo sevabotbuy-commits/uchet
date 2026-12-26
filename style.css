@@ -743,6 +743,10 @@ body:has(.sheet:not([hidden])) .toast { bottom: auto; top: calc(12px + env(safe-
 .currency-hint { grid-column: 1 / -1; margin: 3px 0 0; font-size: 12px; }
 .currency-hint:empty { display: none; }
 .money-card.currency-account { min-width: 0; }
+.business-total { grid-column: 1 / -1; }
+.owner-account .money-row b, .business-total .partner-row b { min-width: 0; overflow-wrap: anywhere; }
+.owner-account .money-row { grid-template-columns: minmax(0, 1fr); }
+.owner-account .money-row b { text-align: left; }
 .currency-account .money-row b { overflow-wrap: anywhere; min-width: 0; }
 .currency-account .money-name { font-size: 16px; }
 .currency-account .money-capital { font-size: 12px; padding-inline: 4px; }

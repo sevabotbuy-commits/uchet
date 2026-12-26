@@ -12,7 +12,7 @@
   <title>Учёт вещей</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <!-- ?v= — номер версии: меняйте при каждом обновлении, иначе Telegram покажет старые файлы из кеша -->
-  <link rel="stylesheet" href="style.css?v=39">
+  <link rel="stylesheet" href="style.css?v=40">
 </head>
 <body>
   <!-- Заставка с логотипом — пока загружаются данные -->
@@ -198,20 +198,22 @@
       <ul id="stats-history" class="history"><li class="muted">Загрузка…</li></ul>
     </div>
     <div id="stats-partners" hidden>
-      <h3 class="section-title">Деньги</h3>
+      <h3 class="section-title">Счета участников</h3>
       <div id="money-status" class="notice money-status" role="alert" hidden></div>
       <div id="money-cards" class="money-cards"></div>
       <div class="money-actions">
-        <button type="button" data-money="in">＋ Пополнить</button>
-        <button type="button" data-money="out">− Вывести</button>
+        <button type="button" data-money="in">＋ Внести</button>
+        <button type="button" data-money="out">− Забрать</button>
         <button type="button" data-money="transfer">⇄ Перевод</button>
       </div>
       <p id="money-note" class="muted money-note"></p>
+      <h3 class="section-title">Свободные деньги бизнеса</h3>
+      <div id="business-currency-cards" class="money-cards"></div>
       <div id="partner-unknown"></div>
       <h3 class="section-title">Операции</h3>
       <ul id="money-ops" class="history"></ul>
       <button id="money-more" type="button" class="link-btn" hidden></button>
-      <h3 class="section-title">По людям</h3>
+      <h3 class="section-title">Общая статистика</h3>
       <div id="partner-period" class="chips period-chips"></div>
       <div id="partner-cards" class="partner-cards"></div>
     </div>
@@ -291,7 +293,7 @@
 
   <div id="toast" class="toast" hidden role="status"></div>
 
-  <script src="config.js?v=39"></script>
-  <script src="app.js?v=39"></script>
+  <script src="config.js?v=40"></script>
+  <script src="app.js?v=40"></script>
 </body>
 </html>

@@ -1777,10 +1777,10 @@ function reportText() {
   sold.slice(0, 10).forEach((i) => lines.push(`• ${i.title} — ${rub(i.salePrice)}${profitOf(i) !== null ? ' (' + signedRub(profitOf(i)) + ')' : ''}`));
   if (sold.length > 10) lines.push(`• …и ещё ${sold.length - 10}`);
   lines.push('', `Не продано: ${pieces(unsold.length)}${transit ? ` (в пути ${transit})` : ''}, вложено ${rub(invested)}`);
-  const totals = [...partnerTotals('month').values()].filter((t) => t.name && (t.buy || t.sale || t.profit));
-  if (totals.length) {
-    lines.push('', 'По деньгам за месяц:');
-    totals.forEach((t) => lines.push(`• ${walletLabel(t.name)}: вложено ${rub(t.buy)}, продано ${rub(t.sale)}, прибыль ${signedRub(t.profit)}`));
+  const summary = businessSummary('month');
+  if (summary.accounts.length) {
+    lines.push('', 'Прибыль поровну:');
+    summary.accounts.forEach((account) => lines.push(`• ${account.name}: ${accountMoney(account.profitShare, 'RUB')}`));
   }
   return lines.join('\n');
 }
@@ -2471,6 +2471,72 @@ function operationInCurrency(operation) {
     ? { currency: foreign.currency, amount: foreign.amount }
     : { currency: 'RUB', amount: operation.amount };
 }
+
+function businessSummary(period = 'all') {
+  const owners = partnerList();
+  const accounts = owners.map((name) => ({ name, deposited: 0, withdrawn: 0, transferred: 0, net: 0,
+    currencies: ACCOUNT_CURRENCIES.map((currency) => ({ currency, deposited: 0, withdrawn: 0, net: 0 })) }));
+  const currencies = ACCOUNT_CURRENCIES.map((currency) => ({ currency, free: 0, rubFree: 0, clothes: 0, byStatus: {} }));
+  const currencyAccount = (code) => currencies.find((account) => account.currency === code);
+  const unassigned = [];
+  let profit = 0, revenue = 0, saleCount = 0, stock = 0, missingProfit = 0;
+  state.money.forEach((operation) => {
+    const native = operationInCurrency(operation);
+    const cash = currencyAccount(native.currency);
+    cash.free += native.amount;
+    cash.rubFree += operation.amount;
+    const owner = accounts.find((account) => account.name === operation.wallet);
+    if (!owner) { unassigned.push(operation); return; }
+    const balance = owner.currencies.find((account) => account.currency === native.currency);
+    owner.net += operation.amount;
+    balance.net += native.amount;
+    if (operation.link) owner.transferred += operation.amount;
+    else if (native.amount >= 0) {
+      owner.deposited += operation.amount;
+      balance.deposited += native.amount;
+    } else {
+      owner.withdrawn -= operation.amount;
+      balance.withdrawn -= native.amount;
+    }
+  });
+  realItems().forEach((item) => {
+    if (!isCommission(item) && isNum(item.buyPrice)) {
+      const native = priceInCurrency(item, 'buyPrice');
+      const cash = currencyAccount(native.currency);
+      cash.free -= native.amount;
+      cash.rubFree -= item.buyPrice;
+      if (item.status !== STATUS.sold) {
+        stock += item.buyPrice;
+        cash.clothes += native.amount;
+        const holding = cash.byStatus[item.status] || (cash.byStatus[item.status] = { sum: 0, count: 0 });
+        holding.sum += native.amount;
+        holding.count++;
+      }
+    }
+    if (item.status !== STATUS.sold || !isNum(item.salePrice)) return;
+    const native = priceInCurrency(item, 'salePrice');
+    const cash = currencyAccount(native.currency);
+    const margin = profitOf(item);
+    if (isCommission(item)) {
+      if (margin !== null) {
+        cash.free += native.currency === 'RUB' ? margin : native.amount * item.commissionPct / 100;
+        cash.rubFree += margin;
+      }
+    } else {
+      cash.free += native.amount;
+      cash.rubFree += item.salePrice;
+    }
+    if (!inPeriod(item.saleDate, period)) return;
+    revenue += item.salePrice;
+    saleCount++;
+    if (margin === null) missingProfit++;
+    else profit += margin;
+  });
+  currencies.forEach((account) => { account.free = Math.round(account.free * 1e8) / 1e8; });
+  accounts.forEach((account) => { account.profitShare = profit / owners.length; });
+  return { accounts, currencies, unassigned, profit, revenue, saleCount, stock, missingProfit,
+    free: currencies.reduce((sum, account) => sum + account.rubFree, 0) };
+}
 /** Имя из таблицы → кошелёк из списка («сева », «СЕВА» → «Сева»). Чужое/старое имя → '' (не указано). */
 function walletOf(n) {
   const k = String(n || '').trim().toLowerCase();
@@ -2499,7 +2565,7 @@ async function loadMoney() {
     state.moneyStatus = state.money.length ? 'stale' : 'error';
     state.moneyError = e.message;
   }
-  if (state.view === 'stats' && state.statsTab === 'partners') renderMoney();
+  if (state.view === 'stats' && state.statsTab === 'partners') renderPartners();
 }
 
 /**
@@ -2695,39 +2761,40 @@ function renderMoney() {
       el('button', { type: 'button', class: 'primary', onclick: () => { state.moneyStatus = 'loading'; renderMoney(); loadMoney(); } }, 'Повторить'));
   } else banner.hidden = true;
   if (blocked) {
-    box.replaceChildren(...Array.from({ length: walletList().length + 3 }, () => el('div', { class: 'money-card skel' })));
+    box.replaceChildren(...partnerList().map(() => el('div', { class: 'money-card skel' })));
+    $('#business-currency-cards').replaceChildren();
     $('#money-note').textContent = '';
     $('#money-ops').replaceChildren(el('li', { class: 'history-skel' }), el('li', { class: 'history-skel' }));
     return;
   }
-  const m = moneyByWallet();
-  const cards = [...m.accounts, ...m.wallets.filter((wallet) => wallet.name !== COMMON)];
+  const summary = businessSummary();
   box.classList.remove('odd');
-  box.replaceChildren(...cards.map((w) => {
-    const currency = w.currency || 'RUB';
-    const display = (amount) => accountMoney(amount, currency);
-    return el('div', { class: 'money-card' + (w.currency ? ' common currency-account' : ''), 'data-currency': w.currency },
-    el('button', { type: 'button', class: 'money-name name-link', onclick: () => openOwner(w.name) }, w.currency ? CURRENCIES[currency] : '👤 ' + w.name, el('span', { class: 'name-go', 'aria-hidden': 'true' }, '›')),
-    w.currency ? el('div', { class: 'muted-small' }, 'Общий счёт · ' + currency) : null,
-    el('div', { class: 'money-free-label' }, 'Свободные'),
-    el('div', { class: 'money-free ' + (w.free < 0 ? 'profit-minus' : '') }, display(w.free)),
-    w.currency && currency !== 'RUB' ? el('div', { class: 'muted-small' }, 'В учёте ' + rub(w.rubFree)) : null,
-    ...[[STATUS.inStock, 'В наличии'], [STATUS.inTransit, 'В пути'], [STATUS.reserved, 'В брони']].map(([st, label]) => {
-      const v = w.byStatus[st] || { sum: 0, count: 0 };
-      return el('div', { class: 'money-row' }, el('span', {}, label), el('b', {}, display(v.sum)), el('small', {}, pieces(v.count)));
-    }),
-    w.currency ? el('button', { type: 'button', class: 'money-capital', onclick: () => openMoney('in', { from: COMMON, currency, capital: true }) }, '＋ Внести капитал') : null,
-    el('button', { type: 'button', class: 'money-capital', onclick: () => openMoney('out', { from: w.name, currency }) }, '− Вывести'),
-    el('div', { class: 'money-row total' }, el('span', {}, 'Общее'), el('b', {}, display(w.free + w.clothes))));
+  box.replaceChildren(...summary.accounts.map((account) => el('div', { class: 'money-card owner-account', 'data-owner': account.name },
+    el('button', { type: 'button', class: 'money-name name-link', onclick: () => openOwner(account.name) }, account.name, el('span', { class: 'name-go', 'aria-hidden': 'true' }, '›')),
+    el('div', { class: 'money-row' }, el('span', {}, 'Внесено'), el('b', {}, accountMoney(account.deposited, 'RUB'))),
+    el('div', { class: 'money-row' }, el('span', {}, 'Выведено'), el('b', {}, accountMoney(account.withdrawn, 'RUB'))),
+    account.transferred ? el('div', { class: 'money-row' }, el('span', {}, 'Переводы'), el('b', {}, accountMoney(account.transferred, 'RUB'))) : null,
+    el('div', { class: 'money-free-label' }, 'Остаток взносов'),
+    el('div', { class: 'money-free' + (account.net < 0 ? ' profit-minus' : '') }, accountMoney(account.net, 'RUB')),
+    ...account.currencies.filter((currency) => currency.net || currency.deposited || currency.withdrawn).map((currency) => el('div', { class: 'money-row' },
+      el('span', {}, CURRENCIES[currency.currency]), el('b', {}, accountMoney(currency.net, currency.currency)))),
+    el('button', { type: 'button', class: 'money-capital', onclick: () => openMoney('in', { from: account.name }) }, '＋ Внести'),
+    el('button', { type: 'button', class: 'money-capital', onclick: () => openMoney('out', { from: account.name }) }, '− Забрать'))));
+  $('#business-currency-cards').replaceChildren(...summary.currencies.map((account) => {
+    return el('div', { class: 'money-card currency-account', 'data-currency': account.currency },
+      el('div', { class: 'money-name' }, CURRENCIES[account.currency]),
+      el('div', { class: 'money-free-label' }, 'Свободные'),
+      el('div', { class: 'money-free' + (account.free < 0 ? ' profit-minus' : '') }, accountMoney(account.free, account.currency)),
+      el('div', { class: 'money-row' }, el('span', {}, 'В товаре'), el('b', {}, accountMoney(account.clothes, account.currency))));
   }));
   const notes = [];
-  if (m.unknownBuyCount) notes.push(`${pieces(m.unknownBuyCount)} на ${rub(m.unknownBuy)} без «Кто платил» — не вычтены ни из чьих денег.`);
-  if (m.unknownSale) notes.push(`Продаж без «Кто платил»: ${m.unknownSale} — не учтены.`);
-  if (!state.money.length && state.moneyStatus === 'ok') notes.push('Живые деньги на руках внесите кнопкой «Пополнить».');
+  if (summary.unassigned.length) notes.push(`У ${summary.unassigned.length} старых операций не указан владелец. Выберите его в журнале ниже.`);
   $('#money-note').textContent = notes.join(' ');
   // последние операции
   const allOps = state.money.slice().reverse().filter((op, i, arr) => !op.link || arr.findIndex((o) => o.link === op.link) === i);
-  const ops = state.moneyAllOps ? allOps : allOps.slice(0, 5);
+  const pendingIds = new Set(summary.unassigned.map((operation) => operation.id));
+  const pending = allOps.filter((operation) => pendingIds.has(operation.id) || (operation.link && state.money.some((entry) => entry.link === operation.link && pendingIds.has(entry.id))));
+  const ops = state.moneyAllOps ? allOps : [...new Set([...pending, ...allOps.slice(0, 5)])];
   const more = $('#money-more');
   more.hidden = allOps.length <= 5;
   more.textContent = state.moneyAllOps ? 'Свернуть' : `Все операции (${allOps.length})`;
@@ -2745,7 +2812,8 @@ function renderMoney() {
       : (native.amount >= 0 ? `➕ ${cashLabel(op.wallet)}: +${formatOperation(op)}` : `➖ ${cashLabel(op.wallet)}: −${formatOperation(op)}`);
     return el('li', { class: 'history-row money-op' },
       el('div', { class: 'history-text' }, text, op.note ? el('div', { class: 'muted-small' }, op.note) : null,
-        op.who && !op.link ? el('div', { class: 'muted-small' }, (native.amount < 0 ? 'Вывел(а): ' : 'Внёс(ла): ') + op.who) : null),
+        op.who ? el('div', { class: 'muted-small' }, 'Записал(а): ' + op.who) : null,
+        ...pair.filter((operation) => pendingIds.has(operation.id)).map((operation) => el('button', { type: 'button', class: 'link-btn', onclick: () => pickMoneyOwner(operation) }, 'Указать владельца ' + formatOperation(operation)))),
       el('div', { class: 'history-when' }, op.date),
       el('button', { type: 'button', class: 'op-del', 'aria-label': 'Удалить операцию', onclick: () => deleteMoneyOp(op) }, '×'));
   }) : [el('li', { class: 'muted' }, 'Операций пока нет.')]));
@@ -2780,11 +2848,11 @@ function openMoney(kind, preset) {
   f.kind.value = kind;
   f.dataset.opId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const fill = (sel, value) => {
-    sel.replaceChildren(...cashWallets().map((n) => el('option', { value: n }, cashLabel(n))));
-    sel.value = value || cashWallets()[0];
+    sel.replaceChildren(el('option', { value: '' }, 'Выберите счёт'), ...partnerList().map((name) => el('option', { value: name }, name)));
+    sel.value = partnerList().includes(value) ? value : '';
   };
   fill(f.wallet, preset && preset.from);
-  fill(f.to, (preset && preset.to) || cashWallets().find((n) => n !== f.wallet.value));
+  fill(f.to, preset && preset.to);
   setCurrency(f.amount);
   if (preset?.currency) {
     const currencyInput = moneyInputs.get(f.amount);
@@ -2794,11 +2862,11 @@ function openMoney(kind, preset) {
   f.amount.value = preset && preset.amount ? preset.amount : '';
   f.date.value = todayIso();
   f.note.value = (preset && preset.note) || '';
-  $('#money-source-label').hidden = !(preset && preset.capital);
-  $('#money-actor').textContent = kind === 'out' && myName() ? 'Вывод будет подписан: ' + myName() : '';
-  $('#money-title').textContent = preset && preset.capital ? 'Внести капитал в «Общие»' : { in: 'Пополнить', out: 'Вывести деньги', transfer: 'Перевод между кошельками' }[kind];
-  $('#money-wallet-label').firstChild.textContent = kind === 'transfer' ? 'Откуда' : 'Кошелёк';
-  $('#money-wallet-label').hidden = !!(preset && preset.capital); // капитал — всегда в «Общие»
+  $('#money-source-label').hidden = true;
+  $('#money-actor').textContent = '';
+  $('#money-title').textContent = { in: 'Внести деньги', out: 'Забрать деньги', transfer: 'Перевод между счетами' }[kind];
+  $('#money-wallet-label').firstChild.textContent = kind === 'in' ? 'Кто вносит' : kind === 'out' ? 'Кто забирает' : 'Со счёта';
+  $('#money-wallet-label').hidden = false;
   $('#money-to-label').hidden = kind !== 'transfer';
   $('#money-error').textContent = '';
   $('#money-sheet').hidden = false;
@@ -2810,9 +2878,10 @@ async function submitMoney(e) {
   const f = e.target;
   const btn = f.querySelector('button[type=submit]');
   if (btn.disabled) return;
+  if (!partnerList().includes(f.wallet.value)) { $('#money-error').textContent = 'Выберите счёт участника.'; return; }
   const amount = Number(f.amount.value);
   if (!(amount > 0)) { $('#money-error').textContent = 'Укажите сумму больше нуля.'; f.amount.focus(); return; }
-  if (f.kind.value === 'transfer' && f.to.value === f.wallet.value) { $('#money-error').textContent = 'Выберите разные кошельки.'; return; }
+  if (f.kind.value === 'transfer' && (!partnerList().includes(f.to.value) || f.to.value === f.wallet.value)) { $('#money-error').textContent = 'Выберите разные счета участников.'; return; }
   const payload = { kind: f.kind.value, wallet: f.wallet.value, to: f.to.value, amount, date: f.date.value || todayIso(), note: f.note.value.trim(), opId: f.dataset.opId };
   try { applyCurrency(payload, f.amount); }
   catch (error) { $('#money-error').textContent = error.message; return; }
@@ -2839,6 +2908,22 @@ async function submitMoney(e) {
   }
 }
 
+function pickMoneyOwner(operation) {
+  openPicker('Чьи деньги в этой операции?', partnerList().map((name) => [name, name]), async (owner) => {
+    try {
+      await api('moneyAssign', { id: operation.id, owner });
+      operation.wallet = owner;
+      persistCache();
+      await loadMoney();
+      renderPartners();
+      toast('Владелец указан');
+    } catch (error) {
+      toast(error.message);
+      if (error.code === 'conflict') { await loadMoney(); renderPartners(); }
+    }
+  });
+}
+
 function renderPartners() {
   renderMoney();
   $('#partner-period').replaceChildren(...PERIODS.map(([key, label]) => el('button', {
@@ -2846,47 +2931,24 @@ function renderPartners() {
     onclick: () => { state.partnerPeriod = key; storage.set('uv.period', key); haptic('tap'); renderPartners(); },
   }, label)));
 
-  const totals = partnerTotals(state.partnerPeriod);
-  const unknown = totals.get('');
-  totals.delete('');
-  const cards = [...totals.values()];
+  const summary = businessSummary(state.partnerPeriod);
   const box = $('#partner-cards');
-  box.classList.toggle('single', cards.length < 2);
-  box.classList.toggle('three', cards.length === 3);
-  const freeOf = new Map(moneyByWallet().wallets.map((w) => [w.name, w.free]));
-  box.replaceChildren(...cards.map((c) => {
-    const isCommon = c.name === COMMON;
-    const free = freeOf.get(c.name);
-    return el('div', { class: 'partner-card' + (isCommon ? ' common' : '') },
-      el('button', { type: 'button', class: 'partner-name name-link', onclick: () => openOwner(c.name) }, isCommon ? '🏦 Общие' : c.name, el('span', { class: 'name-go', 'aria-hidden': 'true' }, '›')),
-      isNum(free) ? el('div', { class: 'partner-free' }, el('span', {}, 'Свободные'), el('b', { class: free < 0 ? 'profit-minus' : '' }, rub(free))) : null,
-      el('div', { class: 'partner-row' }, el('span', {}, 'Вложено'), el('b', {}, rub(c.buy)), el('small', {}, pieces(c.buyCount))),
-      el('div', { class: 'partner-row' }, el('span', {}, 'Продано'), el('b', {}, rub(c.sale)), el('small', {}, pieces(c.saleCount))),
-      el('div', { class: 'partner-row total' }, el('span', {}, 'Прибыль'),
-        el('b', { class: c.profit < 0 ? 'profit-minus' : c.profit > 0 ? 'profit-plus' : '' }, signedRub(c.profit))),
-      el('div', { class: 'partner-row stock' }, el('span', {}, 'В товаре сейчас'), el('b', {}, rub(c.stock)), el('small', {}, pieces(c.stockCount))));
-  }));
+  box.classList.remove('single', 'three');
+  box.replaceChildren(
+    el('div', { class: 'partner-card business-total' },
+      el('div', { class: 'partner-row' }, el('span', {}, 'Продано'), el('b', {}, rub(summary.revenue)), el('small', {}, pieces(summary.saleCount))),
+      el('div', { class: 'partner-row total' }, el('span', {}, 'Общая прибыль'), el('b', { class: summary.profit < 0 ? 'profit-minus' : 'profit-plus' }, accountMoney(summary.profit, 'RUB'))),
+      el('div', { class: 'partner-row' }, el('span', {}, 'Свободные сейчас'), el('b', {}, rub(summary.free))),
+      el('div', { class: 'partner-row' }, el('span', {}, 'В товаре сейчас'), el('b', {}, rub(summary.stock)))),
+    ...summary.accounts.map((account) => el('div', { class: 'partner-card profit-share' },
+      el('button', { type: 'button', class: 'partner-name name-link', onclick: () => openOwner(account.name) }, account.name),
+      el('div', { class: 'muted-small' }, 'Доля прибыли · 50%'),
+      el('div', { class: 'money-free' + (account.profitShare < 0 ? ' profit-minus' : ' profit-plus') }, accountMoney(account.profitShare, 'RUB')))));
 
   // Предупреждения: не указано, кто платил (закупка) / кто получил деньги (продажа) — это разные вещи
   const unk = $('#partner-unknown');
-  const noBuyerItems = realItems().filter((i) => !isCommission(i) && isNum(i.buyPrice) && i.buyPrice > 0 && !walletOf(i.buyer));
-  const noSoldByItems = state.items.filter((i) => i.status === STATUS.sold && isNum(i.salePrice) && !payeeOf(i));
-  const notice = (title, text, items, action) => {
-    const list = el('ul', { class: 'items', hidden: true }, items.slice(0, 30).map((i) => itemRow(i)));
-    return el('div', { class: 'notice' },
-      el('b', {}, title), el('p', {}, text),
-      el('div', { class: 'notice-actions' }, action,
-        el('button', { type: 'button', class: 'link-btn', onclick: (e) => { list.hidden = !list.hidden; e.target.textContent = list.hidden ? 'Показать вещи' : 'Скрыть'; } }, 'Показать вещи')),
-      list);
-  };
-  unk.replaceChildren(...[
-    noBuyerItems.length ? notice(`Не указано, кто платил: ${pieces(noBuyerItems.length)}`,
-      `Закупки на ${rub(noBuyerItems.reduce((a, i) => a + i.buyPrice, 0))} ни из чьих денег не вычтены. Укажите «Кто платил» сразу всем — или по одной: вещь → «Изменить».`,
-      noBuyerItems, el('button', { type: 'button', class: 'primary', onclick: () => bulkFillBuyer(noBuyerItems.map((i) => i.id)) }, `Указать разом (${noBuyerItems.length})`)) : null,
-    noSoldByItems.length ? notice(`Продажи без бюджета: ${pieces(noSoldByItems.length)}`,
-      `Продажи на ${rub(noSoldByItems.reduce((a, i) => a + i.salePrice, 0))} не попали ни в чьи свободные деньги.`,
-      noSoldByItems, el('button', { type: 'button', class: 'primary', onclick: () => fillSoldBy(noSoldByItems) }, `Указать (${noSoldByItems.length})`)) : null].filter(Boolean));
-  void unknown;
+  unk.replaceChildren(summary.missingProfit ? el('div', { class: 'notice' },
+    `Для ${summary.missingProfit} продаж не хватает цены закупки или процента комиссии. Прибыль и доли рассчитаны по заполненным продажам.`) : '');
 
   // Раздел «Кто кому должен» убран с экрана (по просьбе владельца).
 }
@@ -3159,6 +3221,13 @@ async function demoApi(action, p) {
       const hit = demoDb.money.find((m) => m.id === p.id);
       demoDb.money = demoDb.money.filter((m) => m.id !== p.id && !(hit && hit.link && m.link === hit.link));
       return { removed: 1 };
+    }
+    case 'moneyAssign': {
+      const operation = demoDb.money.find((entry) => entry.id === p.id);
+      if (!operation) throw Object.assign(new Error('Операция не найдена.'), { code: 'notfound' });
+      if (partnerList().includes(operation.wallet) && operation.wallet !== p.owner) throw Object.assign(new Error('Владелец уже указан.'), { code: 'conflict' });
+      operation.wallet = p.owner;
+      return { id: p.id, owner: p.owner };
     }
     case 'photos': {
       const out = {};
